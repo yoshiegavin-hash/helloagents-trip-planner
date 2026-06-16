@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+venv/
+.venv/
+
+# Node
+node_modules/
+frontend/dist/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data (keep knowledge source, exclude runtime DB)
+backend/data/memory.db
+backend/data/chroma_db/
+
+# Env (uncomment if you want to commit .env)
+# .env
