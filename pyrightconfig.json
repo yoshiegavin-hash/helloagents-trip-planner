@@ -1,0 +1,13 @@
+{
+    "executionEnvironments": [
+        {
+            "root": "backend",
+            "extraPaths": [
+                "D:\\AI_code\\hello-agents\\src"
+            ]
+        }
+    ],
+    "venvPath": ".",
+    "venv": "",
+    "typeCheckingMode": "basic"
+}

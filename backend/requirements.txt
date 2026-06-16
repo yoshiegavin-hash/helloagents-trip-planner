@@ -1,0 +1,39 @@
+# HelloAgents框架（使用本地 D:\AI_code\hello-agents 源码）
+# 通过 app/config.py 中的 sys.path 配置加载，不再依赖 pip 安装的 hello-agents 包
+# 但本地 hello-agents 依赖的底层包仍需安装
+openai>=1.0.0
+requests>=2.28.0
+pydantic>=2.0.0
+pydantic-settings>=2.0.0
+python-dotenv>=1.0.0
+beautifulsoup4>=4.12.0
+networkx>=3.0
+numpy>=1.24.0
+
+# FastAPI和相关依赖
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+
+# HTTP客户端
+httpx>=0.27.0
+aiohttp>=3.10.0
+
+# CORS支持
+python-multipart>=0.0.9
+
+# 日志
+loguru>=0.7.0
+
+# MCP相关
+fastmcp>=2.0.0
+uv>=0.8.0
+
+# 其他工具
+python-dateutil>=2.8.2
+huggingface_hub>=0.25.0
+
+# RAG 相关
+qdrant-client>=1.6.0
+sentence-transformers>=3.0
+markitdown>=0.1.0
+pypdf>=4.0
