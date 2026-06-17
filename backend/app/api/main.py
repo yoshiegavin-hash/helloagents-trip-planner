@@ -3,7 +3,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from ..config import get_settings, validate_config, print_config
-from .routes import trip, poi, map as map_routes, rag, memory
+from .routes import trip, poi, map as map_routes, rag, memory, admin
 
 # 获取配置
 settings = get_settings()
@@ -32,6 +32,7 @@ app.include_router(poi.router, prefix="/api")
 app.include_router(map_routes.router, prefix="/api")
 app.include_router(rag.router, prefix="/api")
 app.include_router(memory.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
 
 
 @app.on_event("startup")

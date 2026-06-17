@@ -18,6 +18,26 @@ const router = createRouter({
       path: '/result',
       name: 'Result',
       component: Result
+    },
+    {
+      path: '/history',
+      name: 'History',
+      component: () => import('./views/History.vue')
+    },
+    {
+      path: '/favorites',
+      name: 'Favorites',
+      component: () => import('./views/Favorites.vue')
+    },
+    {
+      path: '/settings',
+      name: 'Settings',
+      component: () => import('./views/Settings.vue')
+    },
+    {
+      path: '/admin',
+      name: 'Admin',
+      component: () => import('./views/Admin.vue')
     }
   ]
 })
@@ -28,4 +48,3 @@ app.use(router)
 app.use(Antd)
 
 app.mount('#app')
-

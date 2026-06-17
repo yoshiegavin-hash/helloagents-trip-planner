@@ -4,7 +4,7 @@ import json
 import concurrent.futures
 from typing import Dict, Any, List, Tuple, Optional
 from hello_agents.agents.simple_agent import MySimpleAgent
-from hello_agents.tools.buildtin.protocol_tools import MCPTool
+from hello_agents.tools.buildtin.persistent_mcp import PersistentMCPTool
 from ..services.llm_service import get_llm
 from ..models.schemas import TripRequest, TripPlan, DayPlan, Attraction, Meal, WeatherInfo, Location, Hotel
 from ..config import get_settings
@@ -152,6 +152,22 @@ PLANNER_AGENT_PROMPT = """你是行程规划专家。你的任务是根据景点
    - 预算汇总(budget)包含各项总费用
 """
 
+QA_AGENT_PROMPT = """你是旅行助手。用户正在查看一份已有的行程，现在向你提问或要求总结。
+
+**你的任务:**
+- 根据用户的问题和提供的"当前行程"信息，用自然语言回答
+- 可以做对比总结（旧行程 vs 新行程）、费用总结、景点总结等
+- **不要输出 JSON**，直接用自然语言回答
+- 回答要简洁、有条理，使用 Markdown 格式
+
+**回答规则:**
+1. 如果用户问"之前的XX是什么"，从"当前行程"中提取信息回答
+2. 如果用户要求对比，先列出旧的，再列出新的，最后总结差异
+3. 如果用户问费用，从行程的 hotel.estimated_cost、attraction.ticket_price、meal.estimated_cost 中提取汇总
+4. 如果用户的请求实际上是要修改行程（如"换一个更便宜的酒店"），请返回 JSON 格式的新行程（与 PLANNER_AGENT_PROMPT 相同的 JSON 格式）
+5. 只在确实需要重新规划时才输出 JSON，否则用自然语言回答
+"""
+
 
 class MultiAgentTripPlanner:
     """多智能体旅行规划系统"""
@@ -164,9 +180,9 @@ class MultiAgentTripPlanner:
             settings = get_settings()
             self.llm = get_llm()
 
-            # 创建共享的MCP工具(只创建一次)
+            # 创建共享的MCP工具(只创建一次，使用持久化连接)
             print("  - 创建共享MCP工具...")
-            self.amap_tool = MCPTool(
+            self.amap_tool = PersistentMCPTool(
                 name="amap",
                 description="高德地图服务,包含景点搜索、天气查询、路线规划等工具",
                 server_command=["uvx", "amap-mcp-server"],
@@ -221,7 +237,7 @@ class MultiAgentTripPlanner:
             traceback.print_exc()
             raise
     
-    def plan_trip(self, request: TripRequest) -> TripPlan:
+    def plan_trip(self, request: TripRequest) -> Tuple[TripPlan, Optional[str]]:
         """
         使用多智能体协作生成旅行计划
 
@@ -229,15 +245,22 @@ class MultiAgentTripPlanner:
             request: 旅行请求
 
         Returns:
-            旅行计划
+            (旅行计划, 问答文本) — qa 意图时返回 answer，其余返回 None
         """
+        # qa 意图：直接用 QA prompt 回答用户问题，不重新规划
+        if request.intent_type == "qa" and request.previous_plan:
+            return self._answer_question(request)
+
         try:
             print(f"\n{'='*60}")
-            print(f"🚀 开始多智能体协作规划旅行...")
+            intent_label = {"new": "🆕 全新规划", "optimize": "🔄 优化行程"}.get(request.intent_type, "🚀 多智能体规划")
+            print(f"{intent_label}")
             print(f"目的地: {request.city}")
             print(f"日期: {request.start_date} 至 {request.end_date}")
             print(f"天数: {request.travel_days}天")
             print(f"偏好: {', '.join(request.preferences) if request.preferences else '无'}")
+            if request.previous_plan:
+                print(f"📋 附带旧行程上下文（{len(request.previous_plan.days)} 天）")
             print(f"{'='*60}\n")
 
             # 步骤0: RAG 检索攻略知识
@@ -279,14 +302,77 @@ class MultiAgentTripPlanner:
             print(f"✅ 旅行计划生成完成!")
             print(f"{'='*60}\n")
 
-            return trip_plan
+            return trip_plan, None
 
         except Exception as e:
             print(f"❌ 生成旅行计划失败: {str(e)}")
             import traceback
             traceback.print_exc()
-            return self._create_fallback_plan(request)
-    
+            return self._create_fallback_plan(request), None
+
+    def _answer_question(self, request: TripRequest) -> Tuple[TripPlan, str]:
+        """
+        qa 意图：根据旧行程上下文回答用户问题
+
+        Returns:
+            (旧行程数据, 问答文本)
+        """
+        prev = request.previous_plan
+        user_q = request.free_text_input or ""
+
+        print(f"\n{'='*60}")
+        print(f"💬 QA 模式：回答用户问题")
+        print(f"问题: {user_q}")
+        print(f"{'='*60}\n")
+
+        # 构建旧行程摘要作为上下文
+        prev_summary = self._summarize_plan(prev)
+
+        qa_query = f"""用户正在查看一份行程，现在提出以下问题。请根据"当前行程"信息回答。
+
+**当前行程摘要:**
+{prev_summary}
+
+**用户问题:** {user_q}
+
+请用自然语言回答，不要输出 JSON。如果问题涉及修改行程（如"换一个更便宜的酒店"），可以返回 JSON 格式的新行程。"""
+
+        # 使用 QA prompt
+        self.planner_agent.system_prompt = QA_AGENT_PROMPT
+        answer = self.planner_agent.run(qa_query)
+        # 恢复原 prompt
+        self.planner_agent.system_prompt = PLANNER_AGENT_PROMPT
+
+        # 检查回答是否包含 JSON（说明用户其实在要求重新规划）
+        if "```json" in answer or (answer.strip().startswith("{") and "days" in answer):
+            # 用户其实在要求重新规划，解析 JSON 返回新行程
+            try:
+                new_plan = self._parse_response(answer, request)
+                return new_plan, None
+            except Exception:
+                pass
+
+        # 返回旧行程 + 问答文本
+        return prev, answer
+
+    def _summarize_plan(self, plan: "TripPlan") -> str:
+        """将 TripPlan 对象转为易读的文本摘要，供 LLM 参考"""
+        parts = [f"城市: {plan.city}", f"日期: {plan.start_date} 至 {plan.end_date}"]
+        for d in plan.days:
+            parts.append(f"\n第{d.day_index+1}天 ({d.date}):")
+            if d.hotel:
+                parts.append(f"  酒店: {d.hotel.name} | 价位: {d.hotel.price_range} | 预估: {d.hotel.estimated_cost}元")
+            if d.attractions:
+                for a in d.attractions:
+                    parts.append(f"  景点: {a.name} | 门票: {a.ticket_price}元 | {a.description[:50]}")
+            if d.meals:
+                for m in d.meals:
+                    parts.append(f"  餐饮: {m.type} - {m.name} | 预估: {m.estimated_cost}元")
+        if plan.budget:
+            b = plan.budget
+            parts.append(f"\n预算汇总: 景点{b.total_attractions}元 + 酒店{b.total_hotels}元 + 餐饮{b.total_meals}元 + 交通{b.total_transportation}元 = 总计{b.total}元")
+        return "\n".join(parts)
+
     def _get_rag_context(self, request: TripRequest) -> Optional[str]:
         """RAG 检索相关攻略知识
 
@@ -407,6 +493,21 @@ class MultiAgentTripPlanner:
 
 """
 
+        # 旧行程上下文（用于 optimize 意图）
+        prev_section = ""
+        if request.previous_plan:
+            prev = request.previous_plan
+            hotel_names = [d.hotel.name if d.hotel else "无" for d in prev.days]
+            attraction_names = [a.name for d in prev.days for a in d.attractions]
+            prev_section = f"""**当前行程（用户正在查看的旧版本）:**
+- 酒店: {', '.join(dict.fromkeys(hotel_names))}
+- 景点: {', '.join(dict.fromkeys(attraction_names)[:15])}
+- 总体建议: {prev.overall_suggestions[:200]}
+
+**注意:** 用户可能要求修改其中某些部分。请在满足用户额外要求的前提下，尽量保留旧行程中合理的部分。
+
+"""
+
         query = f"""请根据以下信息生成{request.city}的{request.travel_days}天旅行计划:
 
 **基本信息:**
@@ -417,7 +518,7 @@ class MultiAgentTripPlanner:
 - 住宿: {request.accommodation}
 - 偏好: {', '.join(request.preferences) if request.preferences else '无'}
 
-{rag_section}**景点信息:**
+{rag_section}{prev_section}**景点信息:**
 {attractions}
 
 **天气信息:**
@@ -430,9 +531,9 @@ class MultiAgentTripPlanner:
 1. 每天安排2-3个景点
 2. 每天必须包含早中晚三餐
 3. 每天推荐一个具体的酒店(从酒店信息中选择)
-3. 考虑景点之间的距离和交通方式
-4. 返回完整的JSON格式数据
-5. 景点的经纬度坐标要真实准确
+4. 考虑景点之间的距离和交通方式
+5. 返回完整的JSON格式数据
+6. 景点的经纬度坐标要真实准确
 """
         if request.free_text_input:
             query += f"\n**额外要求:** {request.free_text_input}"

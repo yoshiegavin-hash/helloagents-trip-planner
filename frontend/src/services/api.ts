@@ -1,7 +1,7 @@
 import axios from 'axios'
 import type { TripFormData, TripPlanResponse } from '@/types'
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000'
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8001'
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -11,9 +11,33 @@ const apiClient = axios.create({
   }
 })
 
-// 请求拦截器
+// ─── 用户身份管理 ───────────────────────────
+
+/** 获取或创建持久用户ID（存储在 localStorage，跨会话保留） */
+function getOrCreateUserId(): string {
+  let userId = localStorage.getItem('userId')
+  if (!userId) {
+    userId = 'user_' + crypto.randomUUID()
+    localStorage.setItem('userId', userId)
+  }
+  return userId
+}
+
+/** 获取或创建会话ID（存储在 sessionStorage，关闭浏览器丢失） */
+function getOrCreateSessionId(): string {
+  let sessionId = sessionStorage.getItem('sessionId')
+  if (!sessionId) {
+    sessionId = 'sess_' + crypto.randomUUID()
+    sessionStorage.setItem('sessionId', sessionId)
+  }
+  return sessionId
+}
+
+// 请求拦截器：自动附加用户标识
 apiClient.interceptors.request.use(
   (config) => {
+    config.headers['X-User-Id'] = getOrCreateUserId()
+    config.headers['X-Session-Id'] = getOrCreateSessionId()
     console.log('发送请求:', config.method?.toUpperCase(), config.url)
     return config
   },
@@ -62,4 +86,3 @@ export async function healthCheck(): Promise<any> {
 }
 
 export default apiClient
-

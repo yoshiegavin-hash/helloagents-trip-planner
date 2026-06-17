@@ -16,6 +16,20 @@
           ❌ 取消编辑
         </a-button>
 
+        <!-- 多轮对话优化按钮 -->
+        <a-button @click="chatDrawerVisible = true" type="default">
+          💬 优化行程
+        </a-button>
+
+        <!-- 收藏行程按钮 -->
+        <a-button
+          :type="tripIsFavorite ? 'primary' : 'default'"
+          @click="toggleTripFavorite"
+          :loading="favLoading"
+        >
+          {{ tripIsFavorite ? '★ 已收藏' : '☆ 收藏' }}
+        </a-button>
+
         <!-- 导出按钮 -->
         <a-dropdown v-if="!editMode">
           <template #overlay>
@@ -34,6 +48,17 @@
         </a-dropdown>
       </a-space>
     </div>
+
+    <!-- 上下文提示 -->
+    <a-alert
+      v-if="tripContext?.used_memory"
+      class="context-alert"
+      type="info"
+      show-icon
+      closable
+      message="行程已根据你的偏好优化"
+      :description="contextDescription"
+    />
 
     <div v-if="tripPlan" class="content-wrapper">
       <!-- 侧边导航 -->
@@ -199,6 +224,18 @@
                         </div>
                       </div>
 
+                      <!-- 收藏按钮 -->
+                      <div class="attraction-actions">
+                        <a-button
+                          size="small"
+                          type="text"
+                          @click="addToFavorite('attraction', item.name, item)"
+                          :loading="favLoading"
+                        >
+                          {{ item._favorite ? '★ 已收藏' : '☆ 收藏景点' }}
+                        </a-button>
+                      </div>
+
                       <!-- 编辑模式下可编辑的字段 -->
                       <div v-if="editMode">
                         <p><strong>地址:</strong></p>
@@ -227,7 +264,17 @@
               <a-divider v-if="day.hotel" orientation="left">🏨 住宿推荐</a-divider>
               <a-card v-if="day.hotel" size="small" class="hotel-card">
                 <template #title>
-                  <span class="hotel-title">{{ day.hotel.name }}</span>
+                  <div class="hotel-card-title">
+                    <span>{{ day.hotel.name }}</span>
+                    <a-button
+                      size="small"
+                      type="text"
+                      @click="addToFavorite('hotel', day.hotel.name, day.hotel)"
+                      :loading="favLoading"
+                    >
+                      {{ day.hotel._favorite ? '★ 已收藏' : '☆ 收藏' }}
+                    </a-button>
+                  </div>
                 </template>
                 <a-descriptions :column="2" size="small">
                   <a-descriptions-item label="地址">{{ day.hotel.address }}</a-descriptions-item>
@@ -246,8 +293,19 @@
                   :key="meal.type"
                   :label="getMealLabel(meal.type)"
                 >
-                  {{ meal.name }}
-                  <span v-if="meal.description"> - {{ meal.description }}</span>
+                  <div class="meal-cell">
+                    <span>{{ meal.name }}</span>
+                    <span v-if="meal.description"> - {{ meal.description }}</span>
+                    <a-button
+                      size="small"
+                      type="text"
+                      style="margin-left: 8px"
+                      @click="addToFavorite('restaurant', meal.name, meal)"
+                      :loading="favLoading"
+                    >
+                      ☆
+                    </a-button>
+                  </div>
                 </a-descriptions-item>
               </a-descriptions>
             </a-collapse-panel>
@@ -285,6 +343,32 @@
           </template>
         </a-list>
         </a-card>
+
+        <!-- 行程反馈区 -->
+        <a-card id="feedback" title="📊 对本次行程的评价" :bordered="false" class="feedback-card" style="margin-top: 20px">
+          <div class="feedback-content">
+            <div class="rating-section">
+              <span class="rating-label">本次体验评分</span>
+              <a-rate v-model:value="userRating" @change="handleRate" allow-half />
+            </div>
+            <div class="comment-section" v-if="userRating > 0">
+              <a-textarea
+                v-model:value="userComment"
+                :rows="3"
+                placeholder="说说你对这次行程的感受..."
+              />
+              <a-button
+                type="primary"
+                size="small"
+                @click="submitRating"
+                :loading="feedbackLoading"
+                style="margin-top: 8px"
+              >
+                提交评价
+              </a-button>
+            </div>
+          </div>
+        </a-card>
       </div>
     </div>
 
@@ -304,18 +388,77 @@
         ↑
       </div>
     </a-back-top>
+
+    <!-- ─── 多轮对话优化面板 ─── -->
+    <a-drawer
+      v-model:open="chatDrawerVisible"
+      title="💬 行程优化对话"
+      placement="right"
+      width="480"
+    >
+      <div class="chat-container" ref="chatContainerRef">
+        <a-empty v-if="chatMessages.length === 0" description="还没有对话记录">
+          <template #image>
+            <div style="font-size: 48px;">💬</div>
+          </template>
+          <p class="chat-hint">试试对我说：</p>
+          <a-space direction="vertical" style="width: 100%">
+            <a-button size="small" block ghost @click="quickChat('把第三天的景点换成自然风光类的')">
+              🌿 换个自然风光景点
+            </a-button>
+            <a-button size="small" block ghost @click="quickChat('酒店换个便宜点的')">
+              💰 换个便宜点的酒店
+            </a-button>
+            <a-button size="small" block ghost @click="quickChat('第三天安排太满了,轻松一点')">
+              🐢 节奏轻松一点
+            </a-button>
+          </a-space>
+        </a-empty>
+        <div v-for="(msg, i) in chatMessages" :key="i" :class="['chat-msg', `msg-${msg.role}`]">
+          <div class="chat-avatar">{{ msg.role === 'user' ? '👤' : '🤖' }}</div>
+          <div class="chat-bubble">
+            <div v-if="msg.loading" class="chat-loading">
+              <a-spin size="small" /> 正在优化行程...
+            </div>
+            <div v-else class="chat-text" v-html="formatChatText(msg.content)"></div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div class="chat-footer">
+          <a-input
+            v-model:value="chatInput"
+            placeholder='例如: "把第三天换成去长城"'
+            @pressEnter="sendChat"
+            size="large"
+          >
+            <template #suffix>
+              <a-button type="primary" @click="sendChat" :loading="chatSending">
+                发送
+              </a-button>
+            </template>
+          </a-input>
+        </div>
+      </template>
+    </a-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, nextTick } from 'vue'
+import { ref, onMounted, nextTick, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { DownOutlined } from '@ant-design/icons-vue'
 import AMapLoader from '@amap/amap-jsapi-loader'
 import html2canvas from 'html2canvas'
 import jsPDF from 'jspdf'
-import type { TripPlan } from '@/types'
+import type { TripPlan, Attraction, Hotel, Meal } from '@/types'
+import { generateTripPlan } from '@/services/api'
+import {
+  addFavorite,
+  toggleFavoriteTrip,
+  submitTripFeedback,
+} from '@/services/memory'
 
 const router = useRouter()
 const tripPlan = ref<TripPlan | null>(null)
@@ -326,10 +469,59 @@ const activeSection = ref('overview')
 const activeDays = ref<number[]>([0]) // 默认展开第一天
 let map: any = null
 
+// ─── 上下文信息 ───────────────────────────
+const tripContext = ref<{
+  used_memory: boolean
+  rag_docs_count: number
+  preferences_source: string
+} | null>(null)
+
+const contextDescription = computed(() => {
+  if (!tripContext.value) return ''
+  const parts: string[] = []
+  if (tripContext.value.used_memory) {
+    parts.push('系统参考了你的历史偏好')
+  }
+  if (tripContext.value.rag_docs_count > 0) {
+    parts.push(`引用了 ${tripContext.value.rag_docs_count} 条攻略知识`)
+  }
+  return parts.join('，') + '。'
+})
+
+// ─── 收藏相关 ───────────────────────────
+const tripId = ref<number | null>(null)
+const tripIsFavorite = ref(false)
+const favLoading = ref(false)
+
+// ─── 反馈相关 ───────────────────────────
+const userRating = ref(0)
+const userComment = ref('')
+const feedbackLoading = ref(false)
+
+// ─── 聊天相关 ───────────────────────────
+const chatDrawerVisible = ref(false)
+const chatInput = ref('')
+const chatSending = ref(false)
+const chatContainerRef = ref<HTMLElement | null>(null)
+
+interface ChatMsg {
+  role: 'user' | 'assistant'
+  content: string
+  loading?: boolean
+}
+const chatMessages = ref<ChatMsg[]>([])
+
+// ─── 初始化 ───────────────────────────
+
 onMounted(async () => {
   const data = sessionStorage.getItem('tripPlan')
   if (data) {
     tripPlan.value = JSON.parse(data)
+    // 加载收藏状态
+    tripIsFavorite.value = false
+    // 加载 trip_id
+    const tid = sessionStorage.getItem('tripId')
+    if (tid) tripId.value = parseInt(tid, 10)
     // 加载景点图片
     await loadAttractionPhotos()
     // 等待DOM渲染完成后初始化地图
@@ -341,6 +533,204 @@ onMounted(async () => {
 const goBack = () => {
   router.push('/')
 }
+
+// ─── 收藏功能 ───────────────────────────
+
+async function toggleTripFavorite() {
+  if (!tripId.value) {
+    message.info('此行程尚未保存到服务端，无法收藏')
+    return
+  }
+  favLoading.value = true
+  try {
+    const res = await toggleFavoriteTrip(tripId.value)
+    tripIsFavorite.value = res.is_favorite
+    message.success(res.is_favorite ? '已收藏此行程' : '已取消收藏')
+  } catch {
+    message.error('操作失败')
+  } finally {
+    favLoading.value = false
+  }
+}
+
+async function addToFavorite(
+  itemType: 'attraction' | 'restaurant' | 'hotel',
+  itemId: string,
+  itemData: Attraction | Meal | Hotel
+) {
+  favLoading.value = true
+  try {
+    await addFavorite(itemType, itemId, itemData as Record<string, unknown>)
+    // 标记本地收藏状态
+    if (itemType === 'attraction') {
+      tripPlan.value?.days.forEach(day => {
+        day.attractions.forEach(a => {
+          if (a.name === itemId) (a as any)._favorite = true
+        })
+      })
+    } else if (itemType === 'hotel') {
+      tripPlan.value?.days.forEach(day => {
+        if (day.hotel?.name === itemId) (day.hotel as any)._favorite = true
+      })
+    }
+    message.success('收藏成功')
+  } catch {
+    message.error('收藏失败')
+  } finally {
+    favLoading.value = false
+  }
+}
+
+// ─── 反馈功能 ───────────────────────────
+
+function handleRate(value: number) {
+  // 选择评分后自动展开评论框
+  if (value > 0) {
+    message.success('感谢你的评价！')
+  }
+}
+
+async function submitRating() {
+  if (!tripId.value) {
+    message.info('此行程尚未保存到服务端，无法提交评价')
+    return
+  }
+  if (userRating.value === 0) {
+    message.warning('请先选择评分')
+    return
+  }
+  feedbackLoading.value = true
+  try {
+    await submitTripFeedback(tripId.value, {
+      rating: userRating.value,
+      comments: userComment.value || undefined,
+    })
+    message.success('评价提交成功，感谢你的反馈！')
+  } catch {
+    message.error('提交失败，请重试')
+  } finally {
+    feedbackLoading.value = false
+  }
+}
+
+// ─── 聊天功能 ───────────────────────────
+
+function quickChat(text: string) {
+  chatInput.value = text
+  sendChat()
+}
+
+async function sendChat() {
+  const text = chatInput.value.trim()
+  if (!text || chatSending.value) return
+
+  chatInput.value = ''
+  chatMessages.value.push({ role: 'user', content: text })
+  chatSending.value = true
+
+  // 添加一个 loading 消息占位
+  const loadingMsgIndex = chatMessages.value.length
+  chatMessages.value.push({ role: 'assistant', content: '', loading: true })
+
+  // 滚动到底部
+  await nextTick()
+  scrollToBottom()
+
+  try {
+    // 意图检测：如果用户的问题像是"问答/总结"（而非修改请求），使用 qa 模式
+    const qaKeywords = ['哪些', '什么', '对比', '比较', '总结', '多少', '价位', '价格', '费用', '是什么', '之前', '原来', '原来推荐']
+    const isQA = qaKeywords.some(kw => text.includes(kw))
+    const intentType: 'qa' | 'optimize' = isQA ? 'qa' : 'optimize'
+
+    const requestData = {
+      city: tripPlan.value!.city,
+      start_date: tripPlan.value!.start_date,
+      end_date: tripPlan.value!.end_date,
+      travel_days: tripPlan.value!.days.length,
+      transportation: tripPlan.value!.days[0]?.transportation || '公共交通',
+      accommodation: tripPlan.value!.days[0]?.hotel?.price_range || '舒适型酒店',
+      preferences: [],
+      free_text_input: text,
+      intent_type: intentType,
+      previous_plan: tripPlan.value,  // 传递当前行程作为上下文
+    }
+
+    const response = await generateTripPlan(requestData)
+
+    // 移除 loading 消息
+    chatMessages.value.splice(loadingMsgIndex, 1)
+
+    if (response.success) {
+      // qa 模式：显示问答文本，不替换行程
+      if (intentType === 'qa' && response.answer) {
+        chatMessages.value.push({
+          role: 'assistant',
+          content: response.answer,
+        })
+        message.success('已回答')
+        // 不更新 tripPlan，用户仍在查看当前行程
+      }
+      // optimize 模式或 qa 返回了新行程：更新行程数据
+      else if (response.data) {
+        tripPlan.value = response.data
+        if (response.trip_id) {
+          tripId.value = response.trip_id
+          sessionStorage.setItem('tripId', String(response.trip_id))
+        }
+        sessionStorage.setItem('tripPlan', JSON.stringify(response.data))
+
+        chatMessages.value.push({
+          role: 'assistant',
+          content: intentType === 'qa'
+            ? '根据你的要求，我重新调整了行程。以下是修改后的内容。'
+            : '好的，我已经根据你的要求优化了行程。以下是修改后的内容，请查看每日行程了解详情。',
+        })
+
+        message.success(intentType === 'qa' ? '行程已调整' : '行程已优化')
+
+        // 重新加载景点图片和地图
+        attractionPhotos.value = {}
+        await loadAttractionPhotos()
+        if (map) {
+          map.destroy()
+          map = null
+        }
+        await nextTick()
+        initMap()
+      }
+      else {
+        chatMessages.value.push({
+          role: 'assistant',
+          content: `抱歉，未返回有效数据：${response.message}`,
+        })
+      }
+    }
+  } catch (error: any) {
+    // 移除 loading 消息
+    chatMessages.value.splice(loadingMsgIndex, 1)
+    chatMessages.value.push({
+      role: 'assistant',
+      content: `抱歉，处理过程出错：${error.message || '未知错误'}`,
+    })
+  } finally {
+    chatSending.value = false
+    await nextTick()
+    scrollToBottom()
+  }
+}
+
+function scrollToBottom() {
+  if (chatContainerRef.value) {
+    chatContainerRef.value.scrollTop = chatContainerRef.value.scrollHeight
+  }
+}
+
+function formatChatText(text: string): string {
+  // 简单格式化：换行转 <br>
+  return text.replace(/\n/g, '<br>')
+}
+
+// ─── 以下原有功能不变 ───────────────────────────
 
 // 滚动到指定区域
 const scrollToSection = ({ key }: { key: string }) => {
@@ -432,7 +822,7 @@ const loadAttractionPhotos = async () => {
 
   tripPlan.value.days.forEach(day => {
     day.attractions.forEach(attraction => {
-      const promise = fetch(`http://localhost:8000/api/poi/photo?name=${encodeURIComponent(attraction.name)}`)
+      const promise = fetch(`http://localhost:8001/api/poi/photo?name=${encodeURIComponent(attraction.name)}`)
         .then(res => res.json())
         .then(data => {
           if (data.success && data.data.photo_url) {
@@ -489,7 +879,6 @@ const handleImageError = (event: Event) => {
   // 使用灰色占位图
   img.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="400" height="300"%3E%3Crect width="400" height="300" fill="%23f0f0f0"/%3E%3Ctext x="50%25" y="50%25" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-size="18" fill="%23999"%3E图片加载失败%3C/text%3E%3C/svg%3E'
 }
-
 
 
 // 导出为图片
@@ -977,9 +1366,16 @@ const drawRoutes = (AMap: any, attractions: any[]) => {
   font-weight: 500;
 }
 
+/* 上下文提示 */
+.context-alert {
+  max-width: 1200px;
+  margin: 0 auto 20px;
+  border-radius: 12px;
+}
+
 /* 内容布局 */
 .content-wrapper {
-  max-width: 1400px;
+  max-width: 1200px;
   margin: 0 auto;
   display: flex;
   gap: 24px;
@@ -1066,6 +1462,119 @@ const drawRoutes = (AMap: any, attractions: any[]) => {
   font-weight: bold;
   font-size: 14px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+/* 景点操作按钮 */
+.attraction-actions {
+  margin-bottom: 8px;
+}
+
+/* 餐饮单元格 */
+.meal-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 酒店卡片标题 */
+.hotel-card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 反馈卡片 */
+.feedback-card {
+  margin-top: 20px;
+}
+
+.feedback-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rating-section {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.rating-label {
+  font-size: 15px;
+  color: #666;
+  font-weight: 500;
+}
+
+.comment-section {
+  margin-top: 4px;
+}
+
+/* 聊天面板 */
+.chat-container {
+  height: calc(100vh - 200px);
+  overflow-y: auto;
+  padding: 16px 0;
+}
+
+.chat-hint {
+  color: #999;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+.chat-msg {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 0 4px;
+}
+
+.msg-user {
+  flex-direction: row-reverse;
+}
+
+.chat-avatar {
+  font-size: 24px;
+  flex-shrink: 0;
+}
+
+.chat-bubble {
+  max-width: 80%;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.msg-user .chat-bubble {
+  background: #667eea;
+  color: white;
+  border-bottom-right-radius: 4px;
+}
+
+.msg-assistant .chat-bubble {
+  background: #f0f2f5;
+  color: #333;
+  border-bottom-left-radius: 4px;
+}
+
+.chat-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #999;
+  font-size: 13px;
+}
+
+.chat-text :deep(br) {
+  display: block;
+  content: '';
+  margin: 4px 0;
+}
+
+.chat-footer {
+  padding: 4px 0;
 }
 
 /* 天气卡片样式 */
@@ -1431,4 +1940,3 @@ const drawRoutes = (AMap: any, attractions: any[]) => {
   }
 }
 </style>
-

@@ -203,12 +203,15 @@ class QdrantVectorStore:
                 logger.info(f"✅ 成功连接到Qdrant服务: {self.url}")
             else:
                 # 使用本地服务（默认）
+                # prefer_grpc=True 绕过 Windows Docker Desktop 下 httpx 的 502 问题
+                logger.info("🔧 正在创建本地 Qdrant 客户端 (prefer_grpc=True)...")
                 self.client = QdrantClient(
                     host="localhost",
                     port=6333,
-                    timeout=self.timeout
+                    timeout=self.timeout,
+                    prefer_grpc=True,
                 )
-                logger.info("✅ 成功连接到本地Qdrant服务: localhost:6333")
+                logger.info("✅ 成功连接到本地Qdrant服务: localhost:6333 (gRPC)")
 
             # 检查连接
             collections = self.client.get_collections()

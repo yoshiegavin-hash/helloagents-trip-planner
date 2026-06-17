@@ -16,6 +16,17 @@
       <p class="page-subtitle">基于AI的个性化旅行规划,让每一次出行都完美无忧</p>
     </div>
 
+    <!-- 用户画像提示 -->
+    <a-alert
+      v-if="profileLoaded"
+      class="profile-alert"
+      type="success"
+      show-icon
+      message="已加载你的旅行偏好"
+      :description="profileDescription"
+      closable
+    />
+
     <a-card class="form-card" :bordered="false">
       <a-form
         :model="formData"
@@ -94,6 +105,7 @@
           <div class="section-header">
             <span class="section-icon">⚙️</span>
             <span class="section-title">偏好设置</span>
+            <span class="pref-source-tag" v-if="profileLoaded">(已从你的偏好自动填充)</span>
           </div>
 
           <a-row :gutter="24">
@@ -204,17 +216,23 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch } from 'vue'
+import { ref, reactive, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { generateTripPlan } from '@/services/api'
-import type { TripFormData } from '@/types'
+import { getUserProfile } from '@/services/memory'
+import type { TripFormData, UserProfile } from '@/types'
 import type { Dayjs } from 'dayjs'
 
 const router = useRouter()
 const loading = ref(false)
 const loadingProgress = ref(0)
 const loadingStatus = ref('')
+
+// 用户画像状态
+const profileLoaded = ref(false)
+const userProfile = ref<UserProfile | null>(null)
+const profileDescription = ref('')
 
 const formData = reactive<{
   city: string;
@@ -236,7 +254,75 @@ const formData = reactive<{
   free_text_input: ''
 })
 
-// 监听日期变化,自动计算旅行天数
+// ─── 页面加载时获取用户画像 ─────────────────
+
+onMounted(async () => {
+  try {
+    const profile = await getUserProfile()
+    if (profile) {
+      userProfile.value = profile
+      profileLoaded.value = true
+      applyProfileToForm(profile)
+    }
+  } catch {
+    // 新用户，无画像，静默忽略
+  }
+})
+
+/** 将用户画像的偏好应用到表单 */
+function applyProfileToForm(profile: UserProfile) {
+  const prefs = profile.preferences || {}
+
+  // 兴趣标签 → 表单偏好
+  if (prefs.interests && prefs.interests.length > 0) {
+    // 取兴趣和服务端已有兴趣的交集
+    const allOptions = ['历史文化', '自然风光', '美食', '购物', '艺术', '休闲']
+    formData.preferences = allOptions.filter(i => prefs.interests.includes(i))
+    if (formData.preferences.length === 0) {
+      // 如果服务端兴趣不在选项内，默认全选前两个
+      formData.preferences = prefs.interests.slice(0, 2)
+    }
+  }
+
+  // 交通偏好 → 表单交通方式
+  const transportMap: Record<string, string> = {
+    public: '公共交通',
+    taxi: '混合',
+    walk: '步行',
+    mix: '混合',
+  }
+  if (prefs.transport_preference && transportMap[prefs.transport_preference]) {
+    formData.transportation = transportMap[prefs.transport_preference]
+  }
+
+  // 预算档位 → 住宿偏好
+  const budgetMap: Record<string, string> = {
+    budget: '经济型酒店',
+    comfort: '舒适型酒店',
+    luxury: '豪华酒店',
+  }
+  if (prefs.budget_level && budgetMap[prefs.budget_level]) {
+    formData.accommodation = budgetMap[prefs.budget_level]
+  }
+
+  // 构建提示描述
+  const parts: string[] = []
+  if (prefs.pace) {
+    const paceMap: Record<string, string> = { relaxed: '休闲', normal: '正常节奏', fast: '紧凑' }
+    parts.push(`旅行节奏：${paceMap[prefs.pace] || prefs.pace}`)
+  }
+  if (prefs.budget_level) {
+    const budgetLabelMap: Record<string, string> = { budget: '经济', comfort: '舒适', luxury: '豪华' }
+    parts.push(`预算：${budgetLabelMap[prefs.budget_level] || prefs.budget_level}`)
+  }
+  if (prefs.interests && prefs.interests.length > 0) {
+    parts.push(`兴趣：${prefs.interests.join('、')}`)
+  }
+  profileDescription.value = parts.join('，')
+}
+
+// ─── 监听日期变化,自动计算旅行天数 ─────────
+
 watch([() => formData.start_date, () => formData.end_date], ([start, end]: [Dayjs | null, Dayjs | null]) => {
   if (start && end) {
     const days = end.diff(start, 'day') + 1
@@ -296,11 +382,20 @@ const handleSubmit = async () => {
 
     clearInterval(progressInterval)
     loadingProgress.value = 100
-    loadingStatus.value = '✅ 完成!'
+
+    // 显示上下文信息
+    if (response.context?.used_memory) {
+      loadingStatus.value = `✅ 已参考你的偏好生成行程（引用 ${response.context.rag_docs_count || 0} 条知识）`
+    } else {
+      loadingStatus.value = '✅ 完成!'
+    }
 
     if (response.success && response.data) {
-      // 保存到sessionStorage
+      // 保存到sessionStorage，同时存储 trip_id
       sessionStorage.setItem('tripPlan', JSON.stringify(response.data))
+      if (response.trip_id) {
+        sessionStorage.setItem('tripId', String(response.trip_id))
+      }
 
       message.success('旅行计划生成成功!')
 
@@ -331,6 +426,13 @@ const handleSubmit = async () => {
   padding: 60px 20px;
   position: relative;
   overflow: hidden;
+}
+
+/* 用户画像提示 */
+.profile-alert {
+  max-width: 1400px;
+  margin: 0 auto 16px;
+  border-radius: 12px;
 }
 
 /* 背景装饰 */
@@ -473,6 +575,16 @@ const handleSubmit = async () => {
   font-size: 18px;
   font-weight: 600;
   color: #333;
+}
+
+.pref-source-tag {
+  margin-left: 12px;
+  font-size: 12px;
+  color: #52c41a;
+  background: #f6ffed;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid #b7eb8f;
 }
 
 /* 表单标签 */
@@ -655,4 +767,3 @@ const handleSubmit = async () => {
   }
 }
 </style>
-

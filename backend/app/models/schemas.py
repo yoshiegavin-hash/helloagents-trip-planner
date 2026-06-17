@@ -16,6 +16,15 @@ class TripRequest(BaseModel):
     accommodation: str = Field(..., description="住宿偏好")
     preferences: List[str] = Field(default_factory=list, description="旅行偏好标签")
     free_text_input: Optional[str] = Field(default="", description="额外要求")
+    # 意图控制（用于聊天优化场景）
+    intent_type: Optional[str] = Field(
+        default="new",
+        description="意图类型: new=全新规划, optimize=优化现有行程, qa=问答/对比总结"
+    )
+    previous_plan: Optional["TripPlan"] = Field(
+        default=None,
+        description="当前行程（用于 optimize/qa 意图的上下文）"
+    )
 
     model_config = {
         "json_schema_extra": {
@@ -155,6 +164,8 @@ class TripPlanResponse(BaseModel):
     success: bool = Field(..., description="是否成功")
     message: str = Field(default="", description="消息")
     data: Optional[TripPlan] = Field(default=None, description="旅行计划数据")
+    trip_id: Optional[str] = Field(default=None, description="行程ID（用于收藏/反馈）")
+    answer: Optional[str] = Field(default=None, description="问答/总结文本（qa 意图时返回）")
 
 
 class POIInfo(BaseModel):
@@ -203,4 +214,9 @@ class ErrorResponse(BaseModel):
     success: bool = Field(default=False, description="是否成功")
     message: str = Field(..., description="错误消息")
     error_code: Optional[str] = Field(default=None, description="错误代码")
+
+
+# ============ 前向引用解析 ============
+# TripRequest 引用了 TripPlan（定义在后面），需要手动解析
+TripRequest.model_rebuild()
 
